@@ -1,21 +1,19 @@
 """
 Módulo de métricas geométricas: EAR, PERCLOS, Head Pose.
 
-Cada función toma landmarks (array Nx3 normalizado) y devuelve
-los valores numéricos correspondientes.
+Las funciones reciben landmarks normalizados (array Nx3 con x, y en 0-1)
+tal y como los devuelve MediaPipe, junto con el tamaño del frame cuando
+hace falta convertirlos a píxeles.
 """
 
-import math
 from collections import deque
-import time
 
 import cv2
 import numpy as np
 
 
 # ============================================================
-# Índices de landmarks de MediaPipe Face Mesh para cada ojo
-# (basados en la malla de 468+10 puntos con refine_landmarks=True)
+# Índices de landmarks de MediaPipe Face Landmarker (478 puntos)
 # ============================================================
 
 # Ojo izquierdo (desde la perspectiva de la persona)
@@ -38,30 +36,39 @@ RIGHT_EYE_IDX = {
     "bottom2": 153,
 }
 
-# Puntos de referencia para solvePnP (nariz, barbilla, ojos, boca)
+# Modelo 3D genérico de cara (unidades arbitrarias, ~mm) expresado en el
+# sistema de coordenadas de cámara de OpenCV: X a la derecha de la imagen,
+# Y hacia ABAJO y Z alejándose de la cámara. Usar este convenio hace que una
+# cara mirando de frente a la cámara produzca una rotación ~identidad y, por
+# tanto, ángulos ~0 en lugar de ~180°.
 FACE_3D_MODEL = np.array([
-    (0.0, 0.0, 0.0),           # Punta de la nariz
-    (0.0, -330.0, -65.0),      # Barbilla
-    (-225.0, 170.0, -135.0),   # Comisura ojo izquierdo
-    (225.0, 170.0, -135.0),    # Comisura ojo derecho
-    (-150.0, -150.0, -125.0),  # Comisura boca izquierda
-    (150.0, -150.0, -125.0),   # Comisura boca derecha
+    (0.0, 0.0, 0.0),            # Punta de la nariz
+    (0.0, 330.0, 65.0),         # Barbilla
+    (-225.0, -170.0, 135.0),    # Comisura externa del ojo (lado izquierdo de la imagen)
+    (225.0, -170.0, 135.0),     # Comisura externa del ojo (lado derecho de la imagen)
+    (-150.0, 150.0, 125.0),     # Comisura de la boca (lado izquierdo de la imagen)
+    (150.0, 150.0, 125.0),      # Comisura de la boca (lado derecho de la imagen)
 ], dtype=np.float64)
 
-# Índices de MediaPipe correspondientes al modelo 3D anterior
-FACE_2D_LANDMARK_IDX = [1, 152, 263, 33, 287, 57]
+# Índices de MediaPipe correspondientes, en el mismo orden que FACE_3D_MODEL.
+# 33 / 61 están en el lado izquierdo de la imagen (lado derecho de la persona)
+# y 263 / 291 en el lado derecho de la imagen.
+FACE_2D_LANDMARK_IDX = [1, 152, 33, 263, 61, 291]
 
 
 # ============================================================
 # EAR (Eye Aspect Ratio)
 # ============================================================
 
-def _distance(p1, p2):
-    """Distancia euclidiana entre dos puntos (x, y) o (x, y, z)."""
-    return np.linalg.norm(np.array(p1) - np.array(p2))
+def _to_pixels(points, frame_width, frame_height):
+    """Convierte puntos normalizados (..., >=2) a píxeles 2D (float)."""
+    pts = np.asarray(points, dtype=np.float64)[..., :2].copy()
+    pts[..., 0] *= frame_width
+    pts[..., 1] *= frame_height
+    return pts
 
 
-def compute_ear(landmarks, eye_idx):
+def compute_ear(landmarks, eye_idx, frame_width, frame_height):
     """
     Calcula el Eye Aspect Ratio para un ojo.
 
@@ -69,32 +76,30 @@ def compute_ear(landmarks, eye_idx):
 
     Donde P1-P4 es la distancia horizontal (comisuras)
     y P2-P6, P3-P5 son las distancias verticales (párpados).
+
+    Las distancias se calculan en píxeles: en coordenadas normalizadas X e Y
+    están escaladas de forma distinta (ancho vs alto del frame) y el EAR
+    dependería de la relación de aspecto de la cámara.
     """
-    p_outer = landmarks[eye_idx["outer"]]
-    p_inner = landmarks[eye_idx["inner"]]
-    p_top1 = landmarks[eye_idx["top1"]]
-    p_top2 = landmarks[eye_idx["top2"]]
-    p_bot1 = landmarks[eye_idx["bottom1"]]
-    p_bot2 = landmarks[eye_idx["bottom2"]]
+    keys = ("outer", "inner", "top1", "top2", "bottom1", "bottom2")
+    p_outer, p_inner, p_top1, p_top2, p_bot1, p_bot2 = _to_pixels(
+        [landmarks[eye_idx[k]] for k in keys], frame_width, frame_height
+    )
 
-    # Distancias verticales
-    vert1 = _distance(p_top1, p_bot1)
-    vert2 = _distance(p_top2, p_bot2)
-
-    # Distancia horizontal
-    horiz = _distance(p_outer, p_inner)
+    vert1 = np.linalg.norm(p_top1 - p_bot1)
+    vert2 = np.linalg.norm(p_top2 - p_bot2)
+    horiz = np.linalg.norm(p_outer - p_inner)
 
     if horiz < 1e-6:
         return 0.0
 
-    ear = (vert1 + vert2) / (2.0 * horiz)
-    return ear
+    return float((vert1 + vert2) / (2.0 * horiz))
 
 
-def compute_both_ears(landmarks):
+def compute_both_ears(landmarks, frame_width, frame_height):
     """Devuelve (ear_left, ear_right, ear_avg)."""
-    ear_left = compute_ear(landmarks, LEFT_EYE_IDX)
-    ear_right = compute_ear(landmarks, RIGHT_EYE_IDX)
+    ear_left = compute_ear(landmarks, LEFT_EYE_IDX, frame_width, frame_height)
+    ear_right = compute_ear(landmarks, RIGHT_EYE_IDX, frame_width, frame_height)
     ear_avg = (ear_left + ear_right) / 2.0
     return ear_left, ear_right, ear_avg
 
@@ -107,19 +112,25 @@ class PerclosTracker:
     """
     Mantiene una ventana deslizante de registros (timestamp, ojo_cerrado)
     y calcula el % de tiempo con ojos cerrados (PERCLOS).
+
+    Cada muestra se pondera por el tiempo transcurrido hasta la siguiente,
+    de modo que el resultado no se sesga si los FPS varían.
     """
 
-    def __init__(self, window_seconds=60.0, ear_threshold=0.22):
-        self.window_seconds = window_seconds
+    def __init__(self, window_seconds=60.0, ear_threshold=0.21, max_gap_seconds=0.5):
+        self.window_seconds = float(window_seconds)
         self.ear_threshold = ear_threshold
+        # Huecos mayores que este valor (p. ej. cara no detectada) no se
+        # cuentan como tiempo observado.
+        self.max_gap_seconds = max_gap_seconds
         # deque de tuplas (timestamp, is_closed: bool)
         self._buffer = deque()
 
-    def update(self, ear_avg, timestamp=None):
-        """Registra un nuevo frame. Devuelve PERCLOS actual (0-100%)."""
-        if timestamp is None:
-            timestamp = time.time()
+    def reset(self):
+        self._buffer.clear()
 
+    def update(self, ear_avg, timestamp):
+        """Registra un nuevo frame (timestamp en segundos). Devuelve PERCLOS (0-100%)."""
         is_closed = ear_avg < self.ear_threshold
         self._buffer.append((timestamp, is_closed))
 
@@ -128,15 +139,33 @@ class PerclosTracker:
         while self._buffer and self._buffer[0][0] < cutoff:
             self._buffer.popleft()
 
-        return self._compute()
+        return self.value
 
-    def _compute(self):
-        if not self._buffer:
+    def _durations(self):
+        """Itera (duración, cerrado) para cada muestra excepto la última."""
+        items = list(self._buffer)
+        for (t0, closed), (t1, _) in zip(items, items[1:]):
+            dt = t1 - t0
+            if 0 < dt <= self.max_gap_seconds:
+                yield dt, closed
+
+    @property
+    def value(self):
+        total = 0.0
+        closed_time = 0.0
+        for dt, closed in self._durations():
+            total += dt
+            if closed:
+                closed_time += dt
+        if total <= 0:
             return 0.0
+        return closed_time / total * 100.0
 
-        closed_count = sum(1 for _, closed in self._buffer if closed)
-        perclos = (closed_count / len(self._buffer)) * 100.0
-        return perclos
+    @property
+    def coverage(self):
+        """Fracción (0-1) de la ventana para la que hay datos observados."""
+        total = sum(dt for dt, _ in self._durations())
+        return min(total / self.window_seconds, 1.0) if self.window_seconds > 0 else 1.0
 
 
 # ============================================================
@@ -147,18 +176,17 @@ def compute_head_pose(landmarks, frame_width, frame_height):
     """
     Estima la orientación de la cabeza usando solvePnP.
 
-    Devuelve (pitch, yaw, roll) en grados.
-    - pitch negativo = cabeza inclinada hacia abajo (cabeceo)
-    - yaw positivo = mirar a la derecha; negativo = mirar a la izquierda
+    Devuelve (pitch, yaw, roll) en grados, o None si no se pudo estimar.
+    - pitch positivo = cabeza inclinada hacia abajo (cabeceo)
+    - yaw: giro lateral; 0 = mirando a la cámara (el signo indica el lado)
+    - roll: inclinación lateral de la cabeza
     """
-    # Extraer los 6 puntos 2D correspondientes
-    image_points = np.array([
-        (landmarks[idx][0] * frame_width, landmarks[idx][1] * frame_height)
-        for idx in FACE_2D_LANDMARK_IDX
-    ], dtype=np.float64)
+    image_points = _to_pixels(
+        [landmarks[idx] for idx in FACE_2D_LANDMARK_IDX], frame_width, frame_height
+    )
 
     # Parámetros intrínsecos aproximados de la cámara
-    focal_length = frame_width
+    focal_length = float(frame_width)
     center = (frame_width / 2.0, frame_height / 2.0)
     camera_matrix = np.array([
         [focal_length, 0, center[0]],
@@ -168,7 +196,7 @@ def compute_head_pose(landmarks, frame_width, frame_height):
 
     dist_coeffs = np.zeros((4, 1))  # Sin distorsión
 
-    success, rotation_vec, translation_vec = cv2.solvePnP(
+    success, rotation_vec, _ = cv2.solvePnP(
         FACE_3D_MODEL,
         image_points,
         camera_matrix,
@@ -177,28 +205,15 @@ def compute_head_pose(landmarks, frame_width, frame_height):
     )
 
     if not success:
-        return 0.0, 0.0, 0.0
+        return None
 
-    # Convertir vector de rotación a matriz y extraer ángulos de Euler
     rotation_mat, _ = cv2.Rodrigues(rotation_vec)
-    proj_matrix = np.hstack((rotation_mat, translation_vec))
-    euler_angles = cv2.decomposeProjectionMatrix(proj_matrix)[6]
+    angles = cv2.RQDecomp3x3(rotation_mat)[0]
 
-    pitch = euler_angles[0, 0]
-    yaw = euler_angles[1, 0]
-    roll = euler_angles[2, 0]
-
-    # Normalizar ángulos al rango [-180, 180]
-    for angle_name in ['pitch', 'yaw', 'roll']:
-        val = locals()[angle_name]
-        if val > 180:
-            val -= 360
-        locals()[angle_name]  # no-op, usamos directamente
-    if pitch > 180:
-        pitch -= 360
-    if yaw > 180:
-        yaw -= 360
-    if roll > 180:
-        roll -= 360
+    # En el sistema de cámara (Y abajo), bajar la barbilla es una rotación
+    # negativa alrededor de X: se invierte para que "abajo" sea positivo.
+    pitch = -float(angles[0])
+    yaw = float(angles[1])
+    roll = float(angles[2])
 
     return pitch, yaw, roll

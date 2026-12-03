@@ -55,11 +55,32 @@ Desactiva el sonido de las alertas:
 python main.py --no-sound
 ```
 
-Se puede combinar `--video` con `--no-sound`. Durante la ejecución, pulsa `q` o `Esc` para salir, o `s` para guardar una captura PNG en el directorio actual.
+Usa otra cámara o procesa un vídeo sin abrir ventana (las alertas se imprimen por consola):
+
+```bash
+python main.py --camera 1
+python main.py --video ruta/al/video.mp4 --no-display
+```
+
+Las opciones `--no-sound` y `--no-display` se pueden combinar con `--video` o `--camera`. Durante la ejecución, pulsa `q` o `Esc` para salir, o `s` para guardar una captura PNG en el directorio actual.
+
+## Alertas
+
+| Alerta | Condición (valores por defecto) |
+| --- | --- |
+| Ojos cerrados | EAR por debajo del umbral durante 1,3 s |
+| PERCLOS alto | Más del 40 % del tiempo con ojos cerrados en la ventana de 60 s (requiere al menos 30 s de datos) |
+| Cabeceo | Cabeza inclinada hacia abajo más de 20° durante 1 s |
+| Mirada fuera de la carretera | Giro lateral de más de 30° durante 2 s |
+| Rostro no detectado | Ninguna cara detectada durante 2 s |
+
+Todas las duraciones se miden en segundos, por lo que el comportamiento no depende de los FPS. Con `--video`, el tiempo es el del propio vídeo.
 
 ## Configuración
 
-Los parámetros se definen en `config.py`. Entre ellos están el índice y la resolución solicitada a la cámara, los umbrales de EAR y PERCLOS, la ventana de cálculo de PERCLOS, los límites de orientación de la cabeza y la configuración de alertas.
+Los parámetros se definen en `config.py`. Entre ellos están el índice y la resolución solicitada a la cámara, los umbrales de EAR y PERCLOS, la ventana de cálculo de PERCLOS, los límites de orientación de la cabeza, las duraciones mínimas de cada alerta y la configuración del sonido.
+
+El EAR se calcula en píxeles, por lo que su umbral no depende de la resolución de la cámara. El pitch es positivo cuando la cabeza se inclina hacia abajo; si la cámara está muy por encima o por debajo de la cara, el pitch en reposo no será 0 y conviene ajustar `HEAD_PITCH_THRESHOLD`.
 
 Los umbrales dependen de la cámara, la iluminación y la persona. Los valores incluidos son parámetros iniciales del proyecto y deben ajustarse y validarse para cada entorno; no representan umbrales clínicos ni garantizan la detección de fatiga.
 
@@ -74,6 +95,13 @@ Los umbrales dependen de la cámara, la iluminación y la persona. Los valores i
 | `alerts.py` | Evaluación de condiciones de alerta y avisos sonoros. |
 | `renderer.py` | Visualización de métricas y alertas sobre el vídeo. |
 | `config.py` | Parámetros de cámara y umbrales del sistema. |
+| `tests/` | Pruebas unitarias de métricas y alertas. |
+
+## Pruebas
+
+```bash
+python -m unittest discover -s tests -t .
+```
 
 ## Dependencias
 

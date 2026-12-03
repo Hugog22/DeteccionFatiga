@@ -29,3 +29,6 @@ env.bak/
 venv.bak/
 .DS_Store
 face_landmarker.task
+
+# Capturas generadas por la aplicación
+screenshot_*.png
